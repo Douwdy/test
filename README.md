@@ -25,9 +25,10 @@ Pour mettre à jour une installation, extrayez les nouveaux fichiers dans le dos
 | STUDIO_PASSWORD | Mot de passe obligatoire. Changez-le en modifiant .env puis en recréant le conteneur avec docker compose up -d. Les sessions précédentes seront révoquées. |
 | STUDIO_PORT | Port du NAS, 8787 par défaut. |
 | BIND_ADDRESS | Adresse à laquelle Docker publie le port, 0.0.0.0 par défaut. Réglez-la sur 127.0.0.1 si un reverse proxy local est le seul point d’entrée. |
-| MAX_UPLOAD_MB | Taille maximale par fichier en Mio, 4096 par défaut. Si vous utilisez un reverse proxy, adaptez également sa limite d’envoi et ses délais. |
+| MAX_UPLOAD_MB | Taille maximale par fichier en Mio, 4096 par défaut. Si vous utilisez un reverse proxy, adaptez également sa limite d’envoi et ses délais, et laissez-lui mettre les requêtes en tampon : le studio refuse les envois sans Content-Length (avec nginx, gardez proxy_request_buffering à on, sa valeur par défaut). |
 | COOKIE_SECURE | Passez à 1 si vous accédez à l’application par HTTPS. Gardez 0 pour un accès HTTP sur le réseau local. |
-| STUDIO_STORAGE | Répertoire absolu local facultatif, par exemple /volume1/docker/resonance/data. Accordez au conteneur (UID 1000, GID 1000) la lecture et l’écriture sur ce dossier. Le volume Docker resonance_data est utilisé par défaut. |
+| TRUST_PROXY | 0 par défaut. Passez à 1 si un reverse proxy est le seul point d’entrée (BIND_ADDRESS=127.0.0.1) : la limite de 12 tentatives de connexion par 15 minutes s’applique alors à l’adresse de chaque visiteur, lue dans X-Forwarded-For, et non à celle du proxy. N’activez pas cette option si le port reste joignable directement, l’en-tête pourrait être falsifié. |
+| STUDIO_STORAGE | Répertoire absolu local facultatif, par exemple /volume1/docker/resonance/data. Accordez au conteneur (UID 1000, GID 1000) la lecture et l’écriture sur ce dossier. Utilisez un disque du NAS, pas un partage réseau SMB ou NFS monté : le mode WAL de SQLite n’y est pas fiable. Le volume Docker resonance_data est utilisé par défaut. |
 
 L’accès au studio utilise un compte privé unique. Pour accéder au NAS depuis l’extérieur, utilisez votre VPN ou un reverse proxy HTTPS. Un lien de partage donne accès au fichier concerné jusqu’à expiration ou révocation et fonctionne depuis les réseaux qui peuvent joindre le NAS.
 

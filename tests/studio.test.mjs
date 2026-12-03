@@ -1,13 +1,15 @@
 import assert from 'node:assert/strict';
+import http from 'node:http';
 import { mkdtemp, rm, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { createStudio } from '../server.mjs';
 
-async function studio(t) {
+async function studio(t, options = {}) {
   const dataDir = await mkdtemp(join(tmpdir(), 'resonance-test-'));
-  const server = createStudio({ dataDir, password: 'valid-test-password' });
+  const server = createStudio({ dataDir, password: 'valid-test-password', ...options });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   t.after(async () => {
     await new Promise((resolve) => server.close(resolve));
@@ -41,7 +43,20 @@ async function studio(t) {
   function upload(name, data, meta = {}) {
     return req('/api/files?' + new URLSearchParams({ name, category: 'master', ...meta }), 'POST', Buffer.from(data), { raw: true });
   }
-  return { req, login, release, upload, dataDir };
+  function chunkedUpload(name, data) {
+    const url = new URL(origin + '/api/files?' + new URLSearchParams({ name, category: 'master' }));
+    const headers = { cookie, 'x-csrf-token': csrf, 'content-type': 'application/octet-stream', 'transfer-encoding': 'chunked' };
+    return new Promise((resolve, reject) => {
+      const request = http.request(url, { method: 'POST', headers }, (res) => {
+        let text = '';
+        res.on('data', (chunk) => { text += chunk; });
+        res.on('end', () => resolve({ status: res.statusCode, body: JSON.parse(text) }));
+      });
+      request.on('error', reject);
+      request.end(data);
+    });
+  }
+  return { req, login, release, upload, chunkedUpload, dataDir };
 }
 
 test('protects the studio with authentication and CSRF', async (t) => {
@@ -82,7 +97,9 @@ test('streams, versions, deduplicates and removes original assets', async (t) =>
   const old = await first.json();
   const latest = await (await upload('mix.wav', 'another master', meta)).json();
   assert.equal(latest.version, 2);
-  assert.equal((await (await upload('mix.wav', 'original master', meta)).json()).id, old.id);
+  const repeated = await upload('mix.wav', 'original master', meta);
+  assert.equal(repeated.status, 200, 'un original identique répond 200 (et non 201) : l’interface s’appuie sur ce code');
+  assert.equal((await repeated.json()).id, old.id);
   assert.equal((await req('/api/files/' + latest.id + '/download', 'GET', undefined, { guest: true })).status, 401);
   const download = await req('/api/files/' + latest.id + '/download');
   assert.match(download.headers.get('content-disposition'), /mix.wav/);
@@ -153,4 +170,66 @@ test('clears a cover after an incompatible rename and keeps detached file versio
   state = await (await req('/api/state')).json();
   assert.equal(state.files.find((item) => item.id === a.id).version, 1);
   assert.equal(state.files.find((item) => item.id === b.id).version, 2);
+});
+
+test('limits login attempts per client and honours a trusted proxy', async (t) => {
+  const { req } = await studio(t, { trustProxy: true });
+  const attempt = (client, password) => req('/api/login', 'POST', { password }, { headers: { 'x-forwarded-for': '198.51.100.7, ' + client } });
+  for (let i = 0; i < 12; i++) assert.equal((await attempt('10.0.0.1', 'wrong')).status, 401);
+  const blocked = await attempt('10.0.0.1', 'valid-test-password');
+  assert.equal(blocked.status, 429);
+  assert.ok(Number(blocked.headers.get('retry-after')) > 0);
+  assert.match((await blocked.json()).error, /minute/);
+  assert.equal((await attempt('10.0.0.2', 'valid-test-password')).status, 200, 'un autre visiteur n’est pas bloqué');
+});
+
+test('ignores X-Forwarded-For unless the proxy is trusted', async (t) => {
+  const { req } = await studio(t);
+  const attempt = (client, password) => req('/api/login', 'POST', { password }, { headers: { 'x-forwarded-for': client } });
+  for (let i = 0; i < 12; i++) assert.equal((await attempt('10.0.1.' + i, 'wrong')).status, 401);
+  assert.equal((await attempt('10.0.9.9', 'valid-test-password')).status, 429);
+});
+
+test('asks for a Content-Length instead of calling a chunked upload empty', async (t) => {
+  const { login, chunkedUpload } = await studio(t);
+  await login();
+  const sent = await chunkedUpload('mix.wav', 'data');
+  assert.equal(sent.status, 411);
+  assert.match(sent.body.error, /Content-Length/);
+});
+
+test('serves byte ranges and ignores ranges it cannot interpret', async (t) => {
+  const { req, login, upload } = await studio(t);
+  await login();
+  const file = await (await upload('digits.wav', '0123456789')).json();
+  const ask = async (range) => {
+    const res = await req('/api/files/' + file.id + '/preview', 'GET', undefined, { headers: { range } });
+    return [res.status, await res.text(), res.headers.get('content-range')];
+  };
+  assert.deepEqual(await ask('bytes=-3'), [206, '789', 'bytes 7-9/10']);
+  assert.deepEqual(await ask('bytes=2-'), [206, '23456789', 'bytes 2-9/10']);
+  assert.deepEqual(await ask('bytes=0-0'), [206, '0', 'bytes 0-0/10']);
+  assert.deepEqual(await ask('bytes=9999-'), [416, '', 'bytes */10']);
+  assert.deepEqual(await ask('bytes=-0'), [416, '', 'bytes */10']);
+  for (const ignored of ['items=0-1', 'bytes=0-1,3-4', 'bytes=5-2', 'bytes=-']) {
+    assert.deepEqual(await ask(ignored), [200, '0123456789', null], ignored);
+  }
+});
+
+test('checks e-mail addresses and UPC / EAN check digits, but leaves older records editable', async (t) => {
+  const { req, login, release, dataDir } = await studio(t);
+  await login();
+  const post = (path, body) => req(path, 'POST', body);
+  assert.equal((await post('/api/contacts', { name: 'Ada', email: 'not-an-email' })).status, 400);
+  assert.equal((await post('/api/contacts', { name: 'Ada', email: 'ada@example.org' })).status, 201);
+  assert.equal((await post('/api/releases', { title: 'UPC', upc: '036000291452' })).status, 201);
+  assert.equal((await post('/api/releases', { title: 'EAN', upc: '4006381333931' })).status, 201);
+  assert.equal((await post('/api/releases', { title: 'Faux', upc: '036000291453' })).status, 400);
+  assert.equal((await post('/api/releases', { title: 'Court', upc: '12345' })).status, 400);
+  const id = await release();
+  const legacy = new DatabaseSync(join(dataDir, 'studio.sqlite'));
+  legacy.exec("UPDATE releases SET upc='123456789012' WHERE id=" + id);
+  legacy.close();
+  assert.equal((await req('/api/releases/' + id, 'PATCH', { status: 'published' })).status, 200, 'un ancien code enregistré reste modifiable');
+  assert.equal((await req('/api/releases/' + id, 'PATCH', { upc: '123456789013' })).status, 400, 'un nouveau code est contrôlé');
 });

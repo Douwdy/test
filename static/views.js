@@ -36,9 +36,9 @@ export function shell(page, state, content) {
     '<div class="workspace"><header class="topbar"><div class="breadcrumb">' +
     iconButton('Ouvrir le menu', 'menu', 'data-action="sidebar" aria-controls="sidebar" aria-expanded="false"', 'mobile-menu') +
     '<span>' + esc(profile.studio) + '</span>' + icon('chevron', 16) + trail + '</div><div class="top-actions">' +
-    '<button type="button" class="search-trigger" data-action="search" aria-label="Rechercher dans le studio">' + icon('search', 18) + '<span>Rechercher</span><kbd>Ctrl K</kbd></button>' +
+    '<button type="button" class="search-trigger" data-action="search" aria-keyshortcuts="Control+K" title="Rechercher dans le studio">' + icon('search', 18) + '<span>Rechercher</span><kbd aria-hidden="true">Ctrl K</kbd></button>' +
     '<button type="button" class="icon-button notification" data-action="notifications" aria-label="Échéances à venir" title="Échéances à venir">' + icon('bell', 18) + (reminders ? '<i></i>' : '') + '</button>' +
-    '<button type="button" class="user-trigger" data-action="user" aria-label="Compte et profil" title="Compte et profil"><span class="avatar">' + esc(initials(profile.name || profile.studio)) +
+    '<button type="button" class="user-trigger" data-action="user" title="Compte et profil"><span class="avatar" aria-hidden="true">' + esc(initials(profile.name || profile.studio)) +
     '</span><span class="user-name">' + esc(profile.name || profile.studio) + '</span>' + icon('down', 14) + '</button></div></header>' +
     '<main id="main" class="main-content">' + content + '</main></div></div>';
 }

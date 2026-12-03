@@ -1,5 +1,5 @@
 import { audioFile, button, bytes, categories, empty, esc, fileUrl, icon, iconButton, imageFile, longDate, slug, videoFile } from './ui.js?v=2';
-import { budget, calendar, contacts, library, overview, releaseDetail, releases, settings, shell, taskRow, tasksView } from './views.js?v=2';
+import { budget, calendar, contacts, library, overview, releaseDetail, releases, settings, shell, taskRow, tasksView } from './views.js?v=3';
 import { editForm, importForm, optionsFor, payload, trackOptions } from './forms.js?v=2';
 
 const app = document.querySelector('#app');
@@ -152,7 +152,8 @@ function transfer(file, body, progress) {
       if (event.lengthComputable) progress(event.loaded / event.total);
     };
     xhr.onload = () => {
-      if (xhr.status >= 200 && xhr.status < 300) return resolve();
+      // 201 : nouvel original enregistré ; 200 : identique à une version déjà enregistrée, rien n'est créé.
+      if (xhr.status >= 200 && xhr.status < 300) return resolve(xhr.status === 200);
       let error;
       try { error = JSON.parse(xhr.responseText).error; } catch {}
       reject(new Error(error || 'Le transfert a échoué.'));
@@ -177,11 +178,13 @@ async function importFiles(form) {
   cancel.textContent = 'Annuler le transfert';
   const total = filesToUpload.length;
   let completed = 0;
+  let duplicates = 0;
   try {
     for (const file of filesToUpload) {
       selection.innerHTML = '<div><span>' + esc(file.name) + '</span><small>' + (completed + 1) + '/' + total + '</small></div>' +
         '<progress max="100" value="0" aria-label="Progression du transfert"></progress>';
-      await transfer(file, metadata, (part) => { selection.querySelector('progress').value = Math.round(part * 100); });
+      const duplicate = await transfer(file, metadata, (part) => { selection.querySelector('progress').value = Math.round(part * 100); });
+      if (duplicate) duplicates++;
       completed++;
     }
   } finally {
@@ -195,7 +198,18 @@ async function importFiles(form) {
     if (completed) await refresh();
   }
   closeModal();
-  notify(total === 1 ? 'Fichier importé.' : total + ' fichiers importés.');
+  notify(importSummary(total, duplicates));
+}
+
+function importSummary(total, duplicates) {
+  const added = total - duplicates;
+  if (!duplicates) return total === 1 ? 'Fichier importé.' : total + ' fichiers importés.';
+  if (!added) {
+    return (total === 1 ? 'Ce fichier est identique à la version déjà enregistrée' : 'Ces ' + total + ' fichiers sont identiques aux versions déjà enregistrées') +
+      ' : aucune nouvelle version créée.';
+  }
+  return (added === 1 ? '1 fichier importé' : added + ' fichiers importés') + ' · ' +
+    (duplicates === 1 ? '1 identique à une version déjà enregistrée, ignoré.' : duplicates + ' identiques à des versions déjà enregistrées, ignorés.');
 }
 
 function showFile(file) {
@@ -420,8 +434,8 @@ document.addEventListener('submit', async (event) => {
       const { entity, id } = form.dataset;
       const result = await api('/api/' + entity + (id && entity !== 'profile' ? '/' + id : ''), id || entity === 'profile' ? 'PATCH' : 'POST', payload(form));
       closeModal();
-      if (entity === 'releases' && !id) location.hash = 'release/' + result.id;
       await refresh();
+      if (entity === 'releases' && !id) location.hash = 'release/' + result.id;
       if (entity === 'files') showFile(find('files', result.id));
       notify(id ? 'Modifications enregistrées.' : 'Élément créé.');
     }

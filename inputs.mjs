@@ -1,9 +1,10 @@
 import { fileKinds, releaseKinds, releaseStatuses, taskKinds } from './store.mjs';
 
 export class UserError extends Error {
-  constructor(status, message) {
+  constructor(status, message, headers = {}) {
     super(message);
     this.status = status;
+    this.headers = headers;
   }
 }
 
@@ -62,10 +63,28 @@ function isrc(value) {
   return code;
 }
 
-function upc(value) {
+// Clé de contrôle GS1 commune aux codes UPC-A, EAN-13 et GTIN-14 : les chiffres, hors clé, sont pondérés
+// 3, 1, 3… en partant de la droite, et le total avec la clé doit être un multiple de 10.
+function gtinCheckDigit(code) {
+  let sum = 0;
+  for (let i = 0; i < code.length - 1; i++) sum += Number(code[code.length - 2 - i]) * (i % 2 === 0 ? 3 : 1);
+  return (10 - sum % 10) % 10 === Number(code.at(-1));
+}
+
+// Une valeur identique à celle déjà enregistrée n'est pas recontrôlée : une fiche créée avant ces
+// contrôles reste modifiable tant que le champ n'est pas touché.
+function upc(value, previous) {
   const code = text(value, 18).replaceAll(' ', '');
-  if (code && !/^\d{12,14}$/.test(code)) invalid('Saisissez 12 à 14 chiffres pour le code UPC, EAN ou GTIN.');
+  if (!code || code === previous) return code;
+  if (!/^\d{12,14}$/.test(code)) invalid('Saisissez 12 à 14 chiffres pour le code UPC, EAN ou GTIN.');
+  if (!gtinCheckDigit(code)) invalid('La clé de contrôle de ce code UPC / EAN est incorrecte : vérifiez les chiffres.');
   return code;
+}
+
+function email(value, previous) {
+  const address = text(value, 254);
+  if (address && address !== previous && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(address)) invalid('Saisissez une adresse e-mail valide.');
+  return address;
 }
 
 export function record(table, body, previous = {}) {
@@ -78,7 +97,7 @@ export function record(table, body, previous = {}) {
         kind: oneOf(values.kind ?? 'Single', releaseKinds),
         status: oneOf(values.status ?? 'draft', releaseStatuses),
         release_date: inputDate(values.release_date), distributor: text(values.distributor),
-        upc: upc(values.upc), link: link(values.link), notes: text(values.notes, 12000),
+        upc: upc(values.upc, previous.upc), link: link(values.link), notes: text(values.notes, 12000),
       };
     case 'tracks':
       return {
@@ -94,7 +113,7 @@ export function record(table, body, previous = {}) {
       };
     case 'contacts':
       return {
-        name: text(values.name, 150, true), role: text(values.role), email: text(values.email, 254), phone: text(values.phone, 80),
+        name: text(values.name, 150, true), role: text(values.role), email: email(values.email, previous.email), phone: text(values.phone, 80),
         link: link(values.link), notes: text(values.notes, 8000),
       };
     case 'budget':

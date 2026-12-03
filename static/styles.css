@@ -358,7 +358,7 @@ body:has(.player-panel) .toast { bottom: 88px; }
   .release-row .badge { min-width: 108px; }
   .release-cards, .asset-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .top-actions { gap: 8px; }
-  .user-name { display: none; }
+  .user-name { position: absolute; width: 1px; height: 1px; max-width: none; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .search-trigger { width: 176px; }
   .hero.with-cover { grid-template-columns: minmax(0, 1fr) 144px minmax(172px, 29%); }
   .hero-content, .hero-countdown { padding-inline: 16px; }
@@ -399,7 +399,8 @@ body:has(.player-panel) .toast { bottom: 88px; }
 
 @media (max-width: 540px) {
   .search-trigger { width: 36px; height: 36px; min-height: 36px; padding: 0; justify-content: center; }
-  .search-trigger span, kbd, .user-trigger > svg { display: none; }
+  .search-trigger span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  kbd, .user-trigger > svg { display: none; }
   .user-trigger { padding-left: 8px; }
   .hero { grid-template-columns: minmax(0, 1fr); min-height: 0; }
   .hero.with-cover { grid-template-columns: minmax(0, 1fr) minmax(104px, 36%); }

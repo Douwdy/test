@@ -2,6 +2,7 @@ import http from 'node:http';
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { closeSync, createReadStream, createWriteStream, fsyncSync, openSync, readdirSync, renameSync, unlinkSync } from 'node:fs';
 import { stat, unlink } from 'node:fs/promises';
+import { isIP } from 'node:net';
 import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Transform } from 'node:stream';
@@ -26,9 +27,9 @@ const graphicImage = (file) => file.category === 'graphic' && previewType(file.n
 const fileGroup = ' WHERE name=? AND category=? AND release_id IS ? AND track_id IS ?';
 const missing = () => { throw new UserError(404, 'Cet élément est introuvable.'); };
 
-function reply(res, status, body, type = 'application/json; charset=utf-8') {
+function reply(res, status, body, type = 'application/json; charset=utf-8', headers = {}) {
   if (typeof body !== 'string') body = JSON.stringify(body);
-  res.writeHead(status, { 'Content-Type': type, 'Content-Length': Buffer.byteLength(body) });
+  res.writeHead(status, { 'Content-Type': type, 'Content-Length': Buffer.byteLength(body), ...headers });
   res.end(body);
 }
 
@@ -56,6 +57,28 @@ function disposition(name) {
   return 'attachment; filename="' + fallback + '"; filename*=UTF-8' + "''" + encoded;
 }
 
+// Interprète un en-tête Range pour un fichier de `size` octets. Renvoie null quand l'en-tête doit être
+// ignoré (unité inconnue, plusieurs plages, syntaxe invalide : RFC 9110 §14.2), 'unsatisfiable' quand la
+// plage sort du fichier, sinon { start, end }.
+function byteRange(header, size) {
+  const match = /^bytes=(\d*)-(\d*)$/.exec(header);
+  if (!match || (!match[1] && !match[2])) return null;
+  let start;
+  let end = size - 1;
+  if (match[1]) {
+    start = Number(match[1]);
+    if (match[2]) {
+      if (Number(match[2]) < start) return null;
+      end = Math.min(end, Number(match[2]));
+    }
+  } else {
+    const length = Number(match[2]);
+    if (length === 0) return 'unsatisfiable';
+    start = Math.max(0, size - length);
+  }
+  return Number.isSafeInteger(start) && start < size ? { start, end } : 'unsatisfiable';
+}
+
 async function serveFile(req, res, path, type, name = null) {
   const info = await stat(path).catch((error) => {
     if (error.code === 'ENOENT') missing();
@@ -66,23 +89,14 @@ async function serveFile(req, res, path, type, name = null) {
   let start = 0;
   let end = info.size - 1;
   let status = 200;
-  if (req.headers.range) {
-    const bytes = /^bytes=(\d*)-(\d*)$/.exec(req.headers.range);
-    if (bytes && (bytes[1] || bytes[2])) {
-      if (bytes[1]) {
-        start = Number(bytes[1]);
-        if (bytes[2]) end = Math.min(end, Number(bytes[2]));
-      } else {
-        start = Math.max(0, info.size - Number(bytes[2]));
-      }
-    } else {
-      start = info.size;
-    }
-    if (start > end || !Number.isSafeInteger(start)) {
-      res.writeHead(416, { 'Content-Range': 'bytes */' + info.size });
-      res.end();
-      return;
-    }
+  const range = req.headers.range ? byteRange(req.headers.range, info.size) : null;
+  if (range === 'unsatisfiable') {
+    res.writeHead(416, { 'Content-Range': 'bytes */' + info.size });
+    res.end();
+    return;
+  }
+  if (range) {
+    ({ start, end } = range);
     status = 206;
     headers['Content-Range'] = 'bytes ' + start + '-' + end + '/' + info.size;
     headers['Content-Length'] = end - start + 1;
@@ -138,7 +152,11 @@ function detachFiles(db, table, id) {
 async function storeUpload(db, folder, req, url, maxSize) {
   const info = fileInfo(url.searchParams);
   bindTrack(db, info);
-  const size = Number(req.headers['content-length'] ?? 0);
+  if (req.headers['content-length'] === undefined) {
+    throw new UserError(411, 'Le transfert doit annoncer la taille du fichier (en-tête Content-Length). ' +
+      'Derrière un reverse proxy, activez la mise en tampon des requêtes (avec nginx : proxy_request_buffering on).');
+  }
+  const size = Number(req.headers['content-length']);
   if (!Number.isSafeInteger(size) || size <= 0) invalid('Sélectionnez un fichier non vide.');
   if (size > maxSize) throw new UserError(413, 'Le fichier dépasse la limite configurée sur le NAS.');
   const diskName = randomUUID();
@@ -230,6 +248,9 @@ export function createStudio(options = {}) {
   const demo = options.demo ?? process.env.DEMO_MODE === '1';
   const password = options.password ?? process.env.STUDIO_PASSWORD ?? '';
   const secure = options.secure ?? process.env.COOKIE_SECURE === '1';
+  // À n'activer que si un reverse proxy est le seul point d'entrée : l'adresse du visiteur est alors la
+  // dernière entrée de X-Forwarded-For, celle que le proxy a ajoutée lui-même.
+  const trustProxy = options.trustProxy ?? process.env.TRUST_PROXY === '1';
   const maxSize = integer(options.maxUploadMb ?? process.env.MAX_UPLOAD_MB ?? 4096, 1, 2000000) * 1024 * 1024;
   if (!demo && (password.length < 12 || password.length > 1024)) {
     throw new Error('Configurez STUDIO_PASSWORD avec un mot de passe de 12 à 1 024 caractères.');
@@ -250,6 +271,14 @@ export function createStudio(options = {}) {
   });
   if (demo) seedDemo(db, folder, join(root, 'static/images'));
   const loginAttempts = new Map();
+
+  function clientAddress(req) {
+    if (trustProxy) {
+      const forwarded = String(req.headers['x-forwarded-for'] ?? '').split(',').at(-1).trim();
+      if (isIP(forwarded)) return forwarded;
+    }
+    return req.socket.remoteAddress;
+  }
 
   function cookie(res, value, maxAge) {
     res.setHeader('Set-Cookie', 'resonance=' + value + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' + maxAge + (secure ? '; Secure' : ''));
@@ -306,9 +335,14 @@ export function createStudio(options = {}) {
       const input = (await bodyJson(req)).password;
       const now = Date.now();
       for (const [ip, item] of loginAttempts) if (now >= item.until) loginAttempts.delete(ip);
-      const ip = req.socket.remoteAddress;
+      const ip = clientAddress(req);
       const attempt = loginAttempts.get(ip) ?? { count: 0, until: now + 15 * 60 * 1000 };
-      if (attempt.count >= 12) throw new UserError(429, 'Trop de tentatives. Réessayez dans quelques minutes.');
+      if (attempt.count >= 12) {
+        const seconds = Math.ceil((attempt.until - now) / 1000);
+        const minutes = Math.ceil(seconds / 60);
+        throw new UserError(429, 'Trop de tentatives. Réessayez dans ' + minutes + (minutes === 1 ? ' minute.' : ' minutes.'),
+          { 'Retry-After': String(seconds) });
+      }
       if (typeof input !== 'string' || input.length > 1024 ||
           !timingSafeEqual(Buffer.from(sha(input)), Buffer.from(sha(password)))) {
         loginAttempts.set(ip, { ...attempt, count: attempt.count + 1 });
@@ -452,7 +486,8 @@ export function createStudio(options = {}) {
       if (res.destroyed || res.headersSent) { res.destroy(); return; }
       req.resume();
       if (!(error instanceof UserError)) console.error(error);
-      reply(res, error.status ?? 500, { error: error.status ? error.message : 'Une erreur est survenue. Consultez les journaux du studio.' });
+      reply(res, error.status ?? 500, { error: error.status ? error.message : 'Une erreur est survenue. Consultez les journaux du studio.' },
+        undefined, error.headers);
     });
   });
   server.on('close', () => db.close());

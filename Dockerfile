@@ -1,4 +1,6 @@
-FROM node:24-alpine
+# Version mineure épinglée : le module node:sqlite est encore expérimental. Pour monter de version, modifiez
+# ce tag, puis lancez npm test et vérifiez une restauration avant de mettre le NAS à jour.
+FROM node:24.22-alpine
 
 WORKDIR /app
 RUN install -d -o node -g node -m 0700 /data
