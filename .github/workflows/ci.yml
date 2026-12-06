@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Vérifier la syntaxe
+        run: |
+          for file in *.mjs static/*.js tests/*.mjs; do node --check "$file"; done
+      - name: Tests (le parcours navigateur est ignoré ici)
+        run: npm test
+
+  navigateur:
+    name: Parcours navigateur
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Installer Playwright, hors du projet
+        run: |
+          npm install --no-save --no-package-lock playwright@1
+          npx playwright install --with-deps chromium
+      - name: Tests avec navigateur, sans test ignoré
+        shell: bash
+        run: |
+          npm test | tee result.txt
+          grep -q '^# skipped 0$' result.txt
+
+  image:
+    name: Image Docker
+    runs-on: ubuntu-latest
+    env:
+      STUDIO_PASSWORD: mot-de-passe-de-test-ci
+    steps:
+      - uses: actions/checkout@v4
+      - name: Construire l'image et attendre qu'elle soit saine
+        run: docker compose up -d --build --wait
+      - name: Contrôler la santé et la connexion
+        run: |
+          curl -fsS http://127.0.0.1:8787/health
+          curl -fsS -X POST http://127.0.0.1:8787/api/login -H 'content-type: application/json' \
+            -d "{\"password\":\"$STUDIO_PASSWORD\"}" | grep -q csrf
+      - name: Journaux
+        if: failure()
+        run: docker compose logs
+      - name: Nettoyer
+        if: always()
+        run: docker compose down -v

@@ -7,6 +7,7 @@ import { extname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
+import { gzipSync } from 'node:zlib';
 import { addChecklist, insert, openStudio, publicFile, shiftDate, studioState, transaction, update } from './store.mjs';
 import { fileInfo, integer, invalid, record, UserError } from './inputs.mjs';
 import { seedDemo } from './demo.mjs';
@@ -31,6 +32,22 @@ function reply(res, status, body, type = 'application/json; charset=utf-8', head
   if (typeof body !== 'string') body = JSON.stringify(body);
   res.writeHead(status, { 'Content-Type': type, 'Content-Length': Buffer.byteLength(body), ...headers });
   res.end(body);
+}
+
+// L'état du studio et l'export sont du texte volumineux (paroles, crédits, notes) qui se compresse très
+// bien, et l'interface les recharge après chaque modification. Seules ces deux réponses sont compressées :
+// aucune ne contient de jeton de session ou de CSRF.
+function replyCompressed(req, res, status, value) {
+  const body = JSON.stringify(value);
+  if (body.length < 1024 || !/\bgzip\b/i.test(req.headers['accept-encoding'] ?? '')) {
+    return reply(res, status, body, undefined, { Vary: 'Accept-Encoding' });
+  }
+  const packed = gzipSync(body, { level: 5 });
+  res.writeHead(status, {
+    'Content-Type': 'application/json; charset=utf-8', 'Content-Encoding': 'gzip',
+    'Content-Length': packed.length, Vary: 'Accept-Encoding',
+  });
+  res.end(packed);
 }
 
 async function bodyJson(req) {
@@ -358,10 +375,10 @@ export function createStudio(options = {}) {
       cookie(res, '', 0);
       return reply(res, 200, { ok: true });
     }
-    if (path === '/api/state' && method === 'GET') return reply(res, 200, studioState(db, demo));
+    if (path === '/api/state' && method === 'GET') return replyCompressed(req, res, 200, studioState(db, demo));
     if (path === '/api/export.json' && method === 'GET') {
       res.setHeader('Content-Disposition', disposition('resonance-metadonnees.json'));
-      return reply(res, 200, { schema: 1, exported: new Date().toISOString(), ...studioState(db, demo) });
+      return replyCompressed(req, res, 200, { schema: 1, exported: new Date().toISOString(), ...studioState(db, demo) });
     }
     if (path === '/api/calendar.ics' && method === 'GET') {
       res.setHeader('Content-Disposition', disposition('resonance-calendrier.ics'));

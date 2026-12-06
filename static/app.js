@@ -1,6 +1,6 @@
-import { audioFile, button, bytes, categories, empty, esc, fileUrl, icon, iconButton, imageFile, longDate, slug, videoFile } from './ui.js?v=2';
-import { budget, calendar, contacts, library, overview, releaseDetail, releases, settings, shell, taskRow, tasksView } from './views.js?v=3';
-import { editForm, importForm, optionsFor, payload, trackOptions } from './forms.js?v=2';
+import { audioFile, button, bytes, categories, empty, esc, fileUrl, icon, iconButton, imageFile, importSummary, longDate, slug, videoFile } from './ui.js?v=3';
+import { budget, calendar, contacts, library, overview, releaseDetail, releases, settings, shell, taskRow, tasksView } from './views.js?v=4';
+import { editForm, importForm, optionsFor, payload, trackOptions } from './forms.js?v=3';
 
 const app = document.querySelector('#app');
 const dialog = document.querySelector('#dialog');
@@ -199,17 +199,6 @@ async function importFiles(form) {
   }
   closeModal();
   notify(importSummary(total, duplicates));
-}
-
-function importSummary(total, duplicates) {
-  const added = total - duplicates;
-  if (!duplicates) return total === 1 ? 'Fichier importé.' : total + ' fichiers importés.';
-  if (!added) {
-    return (total === 1 ? 'Ce fichier est identique à la version déjà enregistrée' : 'Ces ' + total + ' fichiers sont identiques aux versions déjà enregistrées') +
-      ' : aucune nouvelle version créée.';
-  }
-  return (added === 1 ? '1 fichier importé' : added + ' fichiers importés') + ' · ' +
-    (duplicates === 1 ? '1 identique à une version déjà enregistrée, ignoré.' : duplicates + ' identiques à des versions déjà enregistrées, ignorés.');
 }
 
 function showFile(file) {

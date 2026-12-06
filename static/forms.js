@@ -1,4 +1,4 @@
-import { bytes, categories, esc, icon, imageFile, localDate, statuses, taskTypes } from './ui.js?v=2';
+import { bytes, categories, esc, icon, imageFile, localDate, statuses, taskTypes } from './ui.js?v=3';
 
 const labels = {
   releases: ['Nouvelle sortie', 'Modifier la sortie'],

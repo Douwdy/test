@@ -1,5 +1,5 @@
 import { ago, art, audioFile, badge, button, bytes, categories, createdDate, delta, empty, esc, fileUrl, icon, iconButton,
-  imageFile, initials, localDate, longDate, monthLabel, pageTitle, plural, shortDate, slug, statuses, taskTypes } from './ui.js?v=2';
+  imageFile, initials, localDate, longDate, monthLabel, pageTitle, plural, shortDate, slug, statuses, taskTypes } from './ui.js?v=3';
 
 export const nav = [
   ['Espace de travail', [

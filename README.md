@@ -16,7 +16,7 @@ Résonance est un studio privé pour artiste indépendant. Il centralise les sor
 
 Sur Synology ou QNAP, lancez la commande depuis le terminal du NAS ou créez un projet Compose dans Container Manager ou Container Station avec ce dossier comme contexte de build et les mêmes variables. L’image se construit à partir de Node 24 pour les NAS Docker 64 bits x86-64 ou ARM64. Le premier build récupère l’image de base. L’application fonctionne ensuite sans service tiers.
 
-Pour mettre à jour une installation, extrayez les nouveaux fichiers dans le dossier du projet existant, conservez son `.env` et relancez `docker compose up -d --build`. Docker Compose réutilise le volume de ce projet.
+Pour mettre à jour une installation, extrayez les nouveaux fichiers dans le dossier du projet existant, conservez son `.env` et relancez `docker compose up -d --build`. Docker Compose réutilise le volume de ce projet. La base est migrée automatiquement au démarrage : sauvegardez le volume avant une mise à jour, car une migration ne se défait pas.
 
 ### Configuration
 
@@ -61,7 +61,11 @@ Conservez une copie des sauvegardes hors du NAS et gardez votre .env dans un emp
 
 ## Développement
 
-Le serveur utilise Node.js 24 et SQLite, sans dépendance npm externe. npm test lance les tests HTTP. Pour une démo locale, utilisez un dossier de données dédié.
+Le serveur utilise Node.js 24 et SQLite, sans dépendance npm externe. `npm test` lance les tests HTTP, ceux de la base et ceux du rendu de l’interface, tous sans navigateur. Si Playwright est installé (`npm install --no-save playwright` puis `npx playwright install chromium`), le même lancement ajoute un parcours dans un vrai navigateur : écrans, débordements à 320, 390 et 1440 px, création d’une sortie, import. Sans Playwright, ces tests sont ignorés. L’intégration continue (`.github/workflows/ci.yml`) exécute les tests, le parcours navigateur et la construction de l’image.
+
+Le schéma SQLite est versionné (`PRAGMA user_version`). Pour le faire évoluer, ajoutez une fonction à la fin de `migrations` dans `store.mjs` sans modifier une entrée déjà livrée. Une base plus récente que l’application est refusée au démarrage avec un message explicite, ce qui protège une restauration faite avec une ancienne image.
+
+Pour une démo locale, utilisez un dossier de données dédié.
 
     DEMO_MODE=1 DATA_DIR=./data/demo npm start
 

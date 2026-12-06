@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import { gunzipSync } from 'node:zlib';
 import { mkdtemp, rm, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -56,7 +57,16 @@ async function studio(t, options = {}) {
       request.end(data);
     });
   }
-  return { req, login, release, upload, chunkedUpload, dataDir };
+  function rawGet(path, headers = {}) {
+    return new Promise((resolve, reject) => {
+      http.get(origin + path, { headers: { cookie, ...headers } }, (res) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+      }).on('error', reject);
+    });
+  }
+  return { req, login, release, upload, chunkedUpload, rawGet, dataDir };
 }
 
 test('protects the studio with authentication and CSRF', async (t) => {
@@ -232,4 +242,25 @@ test('checks e-mail addresses and UPC / EAN check digits, but leaves older recor
   legacy.close();
   assert.equal((await req('/api/releases/' + id, 'PATCH', { status: 'published' })).status, 200, 'un ancien code enregistré reste modifiable');
   assert.equal((await req('/api/releases/' + id, 'PATCH', { upc: '123456789013' })).status, 400, 'un nouveau code est contrôlé');
+});
+
+test('compresses the studio state and the export for clients that accept gzip', async (t) => {
+  const { req, login, release, rawGet } = await studio(t);
+  await login();
+  await release();
+  const expected = await (await req('/api/state')).json();
+  for (const path of ['/api/state', '/api/export.json']) {
+    const packed = await rawGet(path, { 'accept-encoding': 'gzip' });
+    assert.equal(packed.headers['content-encoding'], 'gzip', path);
+    assert.equal(packed.headers.vary, 'Accept-Encoding');
+    assert.equal(packed.body.length, Number(packed.headers['content-length']));
+    const state = JSON.parse(gunzipSync(packed.body));
+    assert.deepEqual(state.releases, expected.releases);
+    assert.deepEqual(state.tasks, expected.tasks);
+    const plain = await rawGet(path, { 'accept-encoding': 'identity' });
+    assert.equal(plain.headers['content-encoding'], undefined);
+    assert.ok(plain.body.length > packed.body.length * 2, 'la version compressée est nettement plus légère');
+  }
+  const session = await rawGet('/api/session', { 'accept-encoding': 'gzip' });
+  assert.equal(session.headers['content-encoding'], undefined, 'les réponses porteuses de jeton ne sont pas compressées');
 });

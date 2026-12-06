@@ -101,3 +101,15 @@ export function pageTitle(title, detail, actions = '') {
 export function empty(symbol, title, detail, action = '') {
   return '<div class="empty"><div class="tile lilac">' + icon(symbol, 23) + '</div><h3>' + esc(title) + '</h3><p>' + esc(detail) + '</p>' + action + '</div>';
 }
+
+// Message affiché après un import : un fichier identique à une version déjà enregistrée n'en crée pas de nouvelle.
+export function importSummary(total, duplicates) {
+  const added = total - duplicates;
+  if (!duplicates) return total === 1 ? 'Fichier importé.' : total + ' fichiers importés.';
+  if (!added) {
+    return (total === 1 ? 'Ce fichier est identique à la version déjà enregistrée' : 'Ces ' + total + ' fichiers sont identiques aux versions déjà enregistrées') +
+      ' : aucune nouvelle version créée.';
+  }
+  return (added === 1 ? '1 fichier importé' : added + ' fichiers importés') + ' · ' +
+    (duplicates === 1 ? '1 identique à une version déjà enregistrée, ignoré.' : duplicates + ' identiques à des versions déjà enregistrées, ignorés.');
+}
