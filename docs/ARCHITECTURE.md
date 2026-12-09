@@ -1,4 +1,4 @@
-# Cross-Brain — Architecture (Étape 1)
+# Cross-Brain — Architecture
 
 > Serveur MCP de mémoire partagée, persistante, local-first et agnostique au fournisseur d'IA.
 
@@ -42,66 +42,46 @@ Pas d'ORM, pas de framework front, pas d'ID lib (UUIDv7 maison, ~15 lignes), pas
 
 ```
 cross-brain/
-├── package.json
-├── tsconfig.json
-├── Dockerfile
-├── docker-compose.yml
-├── .env.example
-├── README.md
-├── docs/
-│   └── ARCHITECTURE.md
+├── package.json · tsconfig.json · vitest.config.ts
+├── Dockerfile · docker-compose.yml · .env.example · .dockerignore
+├── .github/workflows/ci.yml       # typecheck + tests + build
+├── docs/ARCHITECTURE.md
+├── scripts/copy-assets.mjs        # copie SQL + fichiers statiques dans dist/
 ├── src/
-│   ├── index.ts                  # CLI : `cross-brain stdio | serve | token <create|list|revoke> | reindex`
-│   ├── config.ts                 # Lecture env + validation zod
+│   ├── index.ts                   # CLI : serve | stdio | token | export | import | reindex | download-model
+│   ├── config.ts                  # Variables d'environnement validées (zod)
+│   ├── app.ts                     # Assemblage DB + embeddings + moteur + jetons + audit
 │   ├── db/
-│   │   ├── connection.ts         # Ouverture SQLite, PRAGMA (WAL, foreign_keys), chargement sqlite-vec
-│   │   ├── migrate.ts            # Migrations versionnées + création de memories_vec selon la dimension
-│   │   ├── migrations/
-│   │   │   └── 001_init.sql
-│   │   └── repos/
-│   │       ├── memories.ts       # CRUD + historique
-│   │       ├── tokens.ts
-│   │       └── audit.ts
+│   │   ├── connection.ts          # SQLite (WAL), sqlite-vec, migrations, table vec0
+│   │   ├── migrations/001_init.sql
+│   │   └── repos/audit.ts         # Journal d'audit
 │   ├── embeddings/
-│   │   ├── provider.ts           # interface EmbeddingProvider { model, dim, embed(texts, kind) }
-│   │   ├── transformers.ts       # ONNX local (défaut)
-│   │   └── ollama.ts             # optionnel
+│   │   ├── provider.ts            # Interface EmbeddingProvider
+│   │   ├── transformers.ts        # ONNX local (défaut, multilingual-e5-small)
+│   │   ├── ollama.ts              # Optionnel
+│   │   ├── hash.ts                # Lexical sans modèle (tests / machines modestes)
+│   │   └── index.ts
 │   ├── engine/
-│   │   ├── search.ts             # Hybride FTS5 + vec0, fusion RRF
-│   │   ├── ranking.ts            # Récence, confiance, statut
-│   │   ├── upsert.ts             # Déduplication / remplacement temporel
-│   │   └── profile.ts            # Synthèse structurée (rules, preferences, projects…)
+│   │   ├── engine.ts              # Recherche hybride, upsert/dédup/remplacement, archivage, édition, lignée
+│   │   ├── ranking.ts             # RRF, récence, requête FTS5 sûre
+│   │   ├── profile.ts             # Synthèse Markdown déterministe
+│   │   └── types.ts
 │   ├── mcp/
-│   │   ├── server.ts             # Construit le McpServer pour un contexte (identité + scopes)
-│   │   ├── tools.ts              # memory_search, memory_upsert, memory_delete, memory_get_profile
-│   │   ├── resources.ts          # memory://core-profile, memory://domain/{name}
-│   │   └── prompts.ts            # cross-brain-instructions
+│   │   ├── server.ts              # 4 outils, ressources memory://…, prompt cross-brain-instructions
+│   │   └── instructions.ts        # Consignes d'usage pour les LLM
 │   ├── auth/
-│   │   ├── tokens.ts             # Génération (cb_…), hash, vérification
-│   │   ├── context.ts            # AuthContext { tokenId, sourceAi, domains, perms }
-│   │   └── middleware.ts         # Bearer obligatoire, comparaison en temps constant
+│   │   ├── context.ts             # AuthContext (identité, domaines, droits)
+│   │   └── tokens.ts              # Clés cb_… (hash SHA-256), vérification, révocation
 │   ├── transport/
 │   │   ├── stdio.ts
-│   │   └── http.ts               # POST/GET/DELETE /mcp, /healthz, rate-limit, trust proxy
+│   │   └── http.ts                # POST /mcp (Bearer, rate-limit, trust proxy), /healthz
 │   ├── admin/
-│   │   ├── app.ts                # Express sur port dédié, auth admin
-│   │   ├── routes/               # memories, history, tokens, audit, export, import
-│   │   ├── views/                # fonctions html`` → fragments HTMX
-│   │   └── public/               # htmx.min.js, style.css
-│   ├── portability/
-│   │   ├── export-json.ts        # Dump complet (souvenirs + historique + entités), sans embeddings
-│   │   ├── export-markdown.ts    # Un fichier lisible par domaine/catégorie
-│   │   └── import.ts             # JSON → ré-embedding, fusion via la même logique d'upsert
-│   └── util/
-│       ├── uuidv7.ts
-│       ├── normalize.ts          # Normalisation texte + hash
-│       ├── time.ts
-│       └── logger.ts
-└── tests/
-    ├── engine.upsert.test.ts
-    ├── engine.search.test.ts
-    ├── auth.test.ts
-    └── mcp.e2e.test.ts           # Client MCP in-memory ↔ serveur
+│   │   ├── app.ts                 # Routes, session, CSRF, CSP
+│   │   ├── views.ts · html.ts     # Gabarits HTML échappés
+│   │   └── public/                # style.css, admin.js (htmx servi depuis node_modules)
+│   ├── portability/portability.ts # Export/Import JSON & Markdown
+│   └── util/                      # logger (stderr), uuidv7, normalisation texte
+└── tests/                         # moteur, jetons, export/import, HTTP + admin de bout en bout
 ```
 
 ## 3. Schéma de base de données
@@ -140,7 +120,7 @@ Points clés :
 - **Jetons** : seul `sha256(token)` est stocké ; `source_ai` est **lié au jeton** (en HTTP, le paramètre `source_ai` de l'outil est ignoré → pas d'usurpation). `allowed_domains` + `can_read / can_write / can_delete`.
 - **Audit** : qui (jeton, IA), quoi (action, uids), où (transport), résultat (`ok/denied/error`). Requêtes tronquées à 200 caractères ; purge selon `AUDIT_RETENTION_DAYS`.
 
-## 4. Logique moteur (spécification pour l'étape 2)
+## 4. Logique moteur
 
 ### Recherche hybride `memory_search`
 1. Embedding de la requête (préfixe `query:` pour e5) → KNN vec0 (k = 50, filtré domaines autorisés + `status='active'`).
@@ -151,18 +131,19 @@ Points clés :
 5. Retour : `uid, content, domain, category, key, confidence, created_at, last_confirmed_at, source_ai, score`.
 
 ### Upsert avec remplacement temporel `memory_upsert`
-Signature : `fact, domain, category, confidence, source_ai` + optionnels `key`, `replaces` (uid), `entities[]`.
+Signature : `fact, domain, category, confidence, source_ai` + optionnels `key`, `replaces` (uid), `force_new`, `entities[]`, `pinned`.
 Le tout dans **une transaction** :
 
 1. **Doublon exact** (hash du texte normalisé, même domaine) → `last_confirmed_at = now`, `confirm_count++`, `confidence = max(…)`. Action `confirmed`.
-2. **Remplacement explicite** : `replaces` fourni, ou même `(domain, key)` actif → l'ancien passe `superseded` (+ `superseded_by`), le nouveau est inséré `active`. Action `superseded`.
-3. **Similarité sémantique** (KNN top 5, même domaine, actifs) :
-   - cos ≥ **0.95** → traité comme doublon (étape 1).
-   - **0.82 ≤ cos < 0.95** et même catégorie → **supersession automatique** (paramétrable `AUTO_SUPERSEDE=true`), l'ancien fait est renvoyé dans la réponse pour que l'IA puisse corriger.
-   - sinon → insertion simple ; les voisins proches (≥ 0.75) sont renvoyés en `related` pour information.
-4. Réponse explicite : `{ action: "created" | "confirmed" | "superseded", memory, replaced?, related[] }`.
-
-Pourquoi ce design : détecter une *contradiction* sans LLM est peu fiable hors-ligne. On combine donc un chemin **déterministe** (`key` / `replaces`, que l'IA appelante est très bonne à fournir) et un chemin **heuristique** (similarité) réversible et transparent. Aucun appel cloud.
+2. **Remplacement explicite** : `replaces` fourni, ou même `(domain, key)` actif → l'ancien passe `superseded` (+ `superseded_by`, la clé est transférée), le nouveau est inséré `active`. Action `superseded`.
+3. **Similarité sémantique** (KNN top 8, même domaine, actifs) :
+   - cos ≥ `DEDUP_THRESHOLD` (0.95), même catégorie → traité comme doublon (étape 1).
+   - cos ≥ `CONFLICT_THRESHOLD` (0.85), même catégorie → selon `SUPERSEDE_MODE` :
+     - `confirm` (**défaut**) : rien n'est écrit, réponse `needs_confirmation` avec les candidats ; l'IA rappelle avec `replaces=<id>` (mise à jour/contradiction) ou `force_new=true` (fait distinct). C'est l'IA connectée, qui a le contexte de la conversation, qui tranche : aucun écrasement silencieux.
+     - `auto` : le plus proche est remplacé automatiquement et renvoyé dans `replaced`.
+     - `off` : insertion simple.
+   - sinon → insertion ; les voisins ≥ `RELATED_THRESHOLD` sont renvoyés en `related`.
+4. Réponse explicite : `{ action: "created" | "confirmed" | "superseded" | "needs_confirmation", memory, replaced?, candidates?, related? }`.
 
 ### Suppression `memory_delete`
 `id_or_query` : un uid → archivage (`status='archived'`), suppression physique seulement avec `hard=true` et la permission `can_delete`. Une requête texte → renvoie les candidats sans rien supprimer (évite les suppressions de masse par une IA).
@@ -179,30 +160,12 @@ Faits actifs `rule`, `preference`, `project`, `decision` (+ `pinned`), groupés 
 | Admin UI | 8788 | **`127.0.0.1`** | `ADMIN_TOKEN` (cookie de session `HttpOnly; SameSite=Strict`) + jeton CSRF |
 
 - `/healthz` : renvoie seulement `ok` (désactivable).
-- Le serveur **refuse de démarrer** en HTTP sans aucun jeton actif ou sans `ADMIN_TOKEN`.
+- Sans jeton actif, toutes les requêtes MCP reçoivent 401 (avertissement au démarrage). Sans `ADMIN_TOKEN` (≥ 16 caractères), l'administration n'est pas démarrée.
+- Transport HTTP **sans état** (un serveur MCP par requête, réponses JSON) : compatible avec tout reverse proxy, pas d'affinité de session.
 - `TRUST_PROXY` pour Caddy / Nginx / Cloudflare Tunnel (IP réelle dans l'audit, TLS terminé au proxy).
-- Validation `Origin` (anti DNS-rebinding), limite de taille des requêtes, rate-limit simple en mémoire par jeton.
+- Filtre `Origin` optionnel (`ALLOWED_ORIGINS`), limite de taille des requêtes (1 Mo), rate-limit en mémoire par jeton (`RATE_LIMIT_PER_MIN`). Admin : CSP stricte (aucun script inline), cookie `HttpOnly; SameSite=Strict`, jeton CSRF, blocage après 10 échecs de connexion.
 - Les scopes de domaine sont appliqués **dans le moteur** (requêtes SQL), pas seulement dans les outils : les resources et l'export respectent les mêmes règles.
 
-## 6. Configuration (`.env`)
+## 6. Configuration
 
-```
-DATA_DIR=/data                       # cross-brain.db + cache des modèles
-EMBEDDINGS_PROVIDER=transformers     # transformers | ollama
-EMBEDDINGS_MODEL=Xenova/multilingual-e5-small
-OLLAMA_URL=http://ollama:11434       # si provider=ollama
-MCP_HTTP_PORT=8787
-ADMIN_PORT=8788
-ADMIN_BIND=127.0.0.1
-ADMIN_TOKEN=                         # obligatoire si admin activé
-TRUST_PROXY=false
-AUTO_SUPERSEDE=true
-DEDUP_THRESHOLD=0.95
-SUPERSEDE_THRESHOLD=0.82
-RECENCY_HALF_LIFE_DAYS=180
-AUDIT_RETENTION_DAYS=90
-```
-
-## 7. Prochaine étape
-
-**Étape 2** : `package.json`/`tsconfig`, connexion + migrations, fournisseur d'embeddings local, moteur (recherche hybride, upsert/dédup, profil), les 4 outils + resource + prompt, transport stdio, tests du moteur.
+Voir [`.env.example`](../.env.example) (toutes les variables, commentées).

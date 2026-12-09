@@ -3,8 +3,6 @@
 -- La table vectorielle (memories_vec) est créée séparément par le code,
 -- car sa dimension dépend du modèle d'embeddings configuré (voir meta).
 
-PRAGMA foreign_keys = ON;
-
 -- ---------------------------------------------------------------------------
 -- Métadonnées du schéma et du moteur (version, modèle d'embeddings, dimension)
 -- ---------------------------------------------------------------------------
@@ -60,7 +58,8 @@ CREATE TABLE memories (
   archived_at       INTEGER,
   embedding_model   TEXT    NOT NULL,             -- permet de détecter un ré-indexage nécessaire
   metadata          TEXT    NOT NULL DEFAULT '{}' CHECK (json_valid(metadata)),
-  CHECK ((status = 'superseded') = (superseded_by IS NOT NULL))
+  -- superseded_by peut redevenir NULL si le remplaçant est supprimé définitivement
+  CHECK (superseded_by IS NULL OR status = 'superseded')
 ) STRICT;
 
 CREATE INDEX idx_mem_domain_status   ON memories(domain, status, last_confirmed_at DESC);

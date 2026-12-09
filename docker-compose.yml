@@ -1,0 +1,38 @@
+services:
+  cross-brain:
+    build:
+      context: .
+      # args:
+      #   PRELOAD_MODEL: "1"   # embarque le modèle dans l'image (aucun téléchargement au démarrage)
+    image: cross-brain:latest
+    container_name: cross-brain
+    restart: unless-stopped
+    env_file: .env
+    ports:
+      # MCP HTTP (Bearer obligatoire). Mettez "127.0.0.1:8787:8787" si un reverse proxy local publie le service.
+      - "8787:8787"
+      # Administration : locale uniquement par défaut (tunnel SSH ou reverse proxy authentifié pour y accéder à distance)
+      - "127.0.0.1:8788:8788"
+    volumes:
+      - cross-brain-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+    deploy:
+      resources:
+        limits:
+          memory: 1g
+
+  # Optionnel : embeddings via Ollama (EMBEDDINGS_PROVIDER=ollama, OLLAMA_URL=http://ollama:11434)
+  # ollama:
+  #   image: ollama/ollama:latest
+  #   restart: unless-stopped
+  #   volumes:
+  #     - ollama-data:/root/.ollama
+
+volumes:
+  cross-brain-data:
+  # ollama-data:
