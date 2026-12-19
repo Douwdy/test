@@ -215,8 +215,11 @@ public:
                 const float nl = g / std::sqrt (carEnvL[i] + fl);
                 const float nr = g / std::sqrt (carEnvR[i] + fl);
 
-                yl += bl * nl * gL[(size_t) i];
-                yr += br * nr * gR[(size_t) i];
+                // At a note onset the band rises faster than its envelope follower, so the
+                // whitening gain overshoots: cap each band at 2x its expected peak amplitude.
+                const float cap = 2.0f * g;
+                yl += std::clamp (bl * nl, -cap, cap) * gL[(size_t) i];
+                yr += std::clamp (br * nr, -cap, cap) * gR[(size_t) i];
             }
 
             carAvg = 0.5f * invNb * avgAcc;

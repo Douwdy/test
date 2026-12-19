@@ -8,18 +8,20 @@ namespace
     struct Preset
     {
         const char* name;
-        int bandsIdx; float formant, attack, release, sib, width, gate; int wave;
+        int bandsIdx; float formant, attack, release, sib, width, gate; int wave; float mix;
     };
 
     // Presets only touch the sound, never the routing (carrier source / key).
     const Preset presets[] = {
-        { "CLASSIC",   3,  0.0f,  4.0f,  60.0f, 0.35f, 0.30f, -70.0f, 0 },
-        { "ROBOT",     1,  0.0f,  2.0f,  30.0f, 0.20f, 0.00f, -60.0f, 1 },
-        { "CHOIR",     5,  0.0f,  8.0f, 140.0f, 0.30f, 0.80f, -70.0f, 2 },
-        { "WHISPER",   4,  3.0f,  3.0f,  80.0f, 0.90f, 0.50f, -65.0f, 2 },
-        { "DEEP",      3, -7.0f,  5.0f,  90.0f, 0.25f, 0.40f, -70.0f, 0 },
-        { "CHIPMUNK",  2,  9.0f,  3.0f,  50.0f, 0.40f, 0.30f, -70.0f, 1 },
-        { "SLOW PAD",  5,  0.0f, 30.0f, 400.0f, 0.15f, 1.00f, -75.0f, 2 },
+        { "CLASSIC",   3,  0.0f,  4.0f,  60.0f, 0.35f, 0.30f, -70.0f, 0, 1.0f },
+        { "ROBOT",     1,  0.0f,  2.0f,  30.0f, 0.20f, 0.00f, -60.0f, 1, 1.0f },
+        { "CHOIR",     5,  0.0f,  8.0f, 140.0f, 0.30f, 0.80f, -70.0f, 2, 1.0f },
+        { "WHISPER",   4,  3.0f,  3.0f,  80.0f, 0.90f, 0.50f, -65.0f, 2, 1.0f },
+        { "DEEP",      3, -7.0f,  5.0f,  90.0f, 0.25f, 0.40f, -70.0f, 0, 1.0f },
+        { "CHIPMUNK",  2,  9.0f,  3.0f,  50.0f, 0.40f, 0.30f, -70.0f, 1, 1.0f },
+        { "SLOW PAD",  5,  0.0f, 30.0f, 400.0f, 0.15f, 1.00f, -75.0f, 2, 1.0f },
+        // For a whole mix / master: less sibilance (hi-hats), smoother, blended with the track.
+        { "FULL MIX",  4,  0.0f,  6.0f, 120.0f, 0.10f, 0.60f, -55.0f, 2, 0.5f },
     };
     constexpr int numPresets = (int) (sizeof (presets) / sizeof (presets[0]));
 
@@ -63,7 +65,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout VokoProcessor::createLayout(
         [] (float v, int) { return v < 10.0f ? String (v, 1) + " ms" : String (juce::roundToInt (v)) + " ms"; });
 
     l.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::carrier, 1 }, "Carrier",
-                                                   StringArray { "MIDI Synth", "Drone", "Sidechain" }, 0));
+                                                   StringArray { "MIDI Synth", "Auto Chords", "Drone", "Sidechain" }, 0));
     l.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::wave, 1 }, "Wave",
                                                    StringArray { "Saw", "Square", "Super" }, 0));
     l.add (std::make_unique<AudioParameterChoice> (ParameterID { ParamIDs::key, 1 }, "Drone Key",
@@ -126,6 +128,18 @@ void VokoProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 
     engine.prepare (sampleRate);
     synth.prepare (sampleRate);
+    chordTracker.prepare (sampleRate);
+    heldNotes.fill (-1);
+    lastAutoChord = -1;
+    detectedChord.store (-1);
+    limGain = 1.0f;
+    limRelease = (float) std::exp (-1.0 / (0.150 * sampleRate));
+
+    lookahead = (int) std::lround (autoLookaheadSeconds * sampleRate);
+    delayBuf.setSize (3, lookahead + 1);
+    delayBuf.clear();
+    delayWrite = 0;
+    setLatencySamples (latencyFor ((int) pCarrier->load()));
     lastCarrierMode = -1;
     lastDroneKey = -1;
 
@@ -143,6 +157,29 @@ void VokoProcessor::updateDrone (int key)
     synth.noteOn (root);
     synth.noteOn (root + 7);
     lastDroneKey = key;
+}
+
+void VokoProcessor::setChordNotes (int chordId)
+{
+    // Bass root (C2..B2) + close triad above it (C3..). Notes common to both chords keep
+    // sounding, the others cross-fade through the synth's attack / release.
+    const int root = chordId / 2;
+    const int third = (chordId & 1) ? 3 : 4;
+    const std::array<int, 4> next { 36 + root, 48 + root, 48 + root + third, 48 + root + 7 };
+
+    for (int n : heldNotes)
+        if (n >= 0 && std::find (next.begin(), next.end(), n) == next.end())
+            synth.noteOff (n);
+    for (int n : next)
+        if (std::find (heldNotes.begin(), heldNotes.end(), n) == heldNotes.end())
+            synth.noteOn (n);
+    heldNotes = next;
+    lastAutoChord = chordId;
+}
+
+void VokoProcessor::handleAsyncUpdate()
+{
+    setLatencySamples (pendingLatency.load());
 }
 
 void VokoProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi)
@@ -193,10 +230,64 @@ void VokoProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
     {
         synth.allNotesOff (true);
         lastDroneKey = -1;
+        lastAutoChord = -1;
+        heldNotes.fill (-1);
+        chordTracker.reset();
+        detectedChord.store (-1);
+        delayBuf.clear();
+        if (latencyFor (mode) != getLatencySamples())
+        {
+            pendingLatency.store (latencyFor (mode));
+            triggerAsyncUpdate();
+        }
         lastCarrierMode = mode;
     }
 
-    if (mode == Sidechain)
+    if (mode == AutoChords)
+    {
+        // Harmony source: the sidechain if something plays there (e.g. the instrumental while
+        // the voice is on the main input), otherwise the main input itself (a whole mix).
+        const float* analysis = mod;
+        if (getBusCount (true) > 1 && getBus (true, 1)->isEnabled())
+        {
+            auto sc = getBusBuffer (buffer, true, 1);
+            if (sc.getNumChannels() > 0 && sc.getMagnitude (0, numSamples) > 1.0e-4f)
+            {
+                carBuf.copyFrom (0, 0, sc, 0, 0, numSamples);
+                if (sc.getNumChannels() > 1)
+                {
+                    carBuf.addFrom (0, 0, sc, 1, 0, numSamples);
+                    carBuf.applyGain (0, 0, numSamples, 0.5f);
+                }
+                analysis = carBuf.getReadPointer (0);
+            }
+        }
+        chordTracker.process (analysis, numSamples);
+        carBuf.clear (0, numSamples);
+
+        const int chord = chordTracker.getChord();
+        detectedChord.store (chord, std::memory_order_relaxed);
+        if (chord >= 0 && chord != lastAutoChord)
+            setChordNotes (chord);
+        synth.render (cL, cR, numSamples);
+
+        // Look-ahead: the detector heard the undelayed signal; the audio we vocode (and the
+        // dry part of the mix) is delayed by the reported latency.
+        float* dL = dryBuf.getWritePointer (0);
+        float* dR = dryBuf.getWritePointer (1);
+        float* dm = delayBuf.getWritePointer (0);
+        float* dl = delayBuf.getWritePointer (1);
+        float* dr = delayBuf.getWritePointer (2);
+        const int size = delayBuf.getNumSamples();
+        for (int n = 0; n < numSamples; ++n)
+        {
+            const int read = (delayWrite + 1) % size;   // oldest sample = 'lookahead' samples ago
+            dm[delayWrite] = mod[n]; dl[delayWrite] = dL[n]; dr[delayWrite] = dR[n];
+            mod[n] = dm[read]; dL[n] = dl[read]; dR[n] = dr[read];
+            delayWrite = read;
+        }
+    }
+    else if (mode == Sidechain)
     {
         if (getBusCount (true) > 1 && getBus (true, 1)->isEnabled())
         {
@@ -257,21 +348,30 @@ void VokoProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::MidiBu
     const float* dR = dryBuf.getReadPointer (1);
     float outPeak = 0.0f;
 
-    auto soft = [] (float x)
-    {
-        const float a = std::abs (x);
-        if (a <= 0.9f) return x;
-        return std::copysign (0.9f + 0.1f * std::tanh ((a - 0.9f) * 10.0f), x);
-    };
+    // Safety limiter: instant attack, 150 ms release, ceiling -0.3 dBFS. Transparent until the
+    // signal actually exceeds the ceiling (no saturation on loud, mastered material).
+    constexpr float ceiling = 0.966f;
+    float minGain = 1.0f;
 
     for (int n = 0; n < numSamples; ++n)
     {
         const float m = mixSmooth.getNextValue();
         const float g = gainSmooth.getNextValue();
-        wL[n] = soft (g * (m * wL[n] + (1.0f - m) * dL[n]));
-        wR[n] = soft (g * (m * wR[n] + (1.0f - m) * dR[n]));
-        outPeak = std::max (outPeak, std::max (std::abs (wL[n]), std::abs (wR[n])));
+        float l = g * (m * wL[n] + (1.0f - m) * dL[n]);
+        float r = g * (m * wR[n] + (1.0f - m) * dR[n]);
+
+        const float pk = std::max (std::abs (l), std::abs (r));
+        const float target = pk > ceiling ? ceiling / pk : 1.0f;
+        limGain = target < limGain ? target : target + limRelease * (limGain - target);
+        minGain = std::min (minGain, limGain);
+        l *= limGain;
+        r *= limGain;
+
+        wL[n] = l;
+        wR[n] = r;
+        outPeak = std::max (outPeak, std::max (std::abs (l), std::abs (r)));
     }
+    limiterReduction.store (juce::Decibels::gainToDecibels (minGain), std::memory_order_relaxed);
 
     if (totalOut >= 2)
     {
@@ -326,7 +426,7 @@ void VokoProcessor::setCurrentProgram (int index)
     set (ParamIDs::width, p.width);
     set (ParamIDs::gate, p.gate);
     set (ParamIDs::wave, (float) p.wave);
-    set (ParamIDs::mix, 1.0f);
+    set (ParamIDs::mix, p.mix);
 }
 
 // ------------------------------------------------------------------ state

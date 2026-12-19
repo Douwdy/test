@@ -2,6 +2,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 #include "CarrierSynth.h"
+#include "ChordTracker.h"
 #include "VocoderEngine.h"
 
 namespace ParamIDs
@@ -20,11 +21,14 @@ namespace ParamIDs
     inline constexpr const char* output    = "output";
 }
 
-class VokoProcessor : public juce::AudioProcessor
+class VokoProcessor : public juce::AudioProcessor, private juce::AsyncUpdater
 {
 public:
-    enum CarrierMode { MidiSynth = 0, Drone = 1, Sidechain = 2 };
+    enum CarrierMode { MidiSynth = 0, AutoChords = 1, Drone = 2, Sidechain = 3 };
     static const juce::StringArray bandChoices;
+    /** AUTO mode delays the audio by the chord detector's lag and reports it as latency,
+        so the DAW (or voko-render) compensates and chord changes land on the beat. */
+    static constexpr double autoLookaheadSeconds = 0.35;
 
     VokoProcessor();
     ~VokoProcessor() override = default;
@@ -59,13 +63,25 @@ public:
     const voko::VocoderEngine& getEngine() const noexcept { return engine; }
     std::atomic<float> inputLevel { 0.0f }, carrierLevel { 0.0f }, outputLevel { 0.0f };
     std::atomic<bool> synthPlaying { false };
+    std::atomic<int> detectedChord { -1 };      // AUTO mode, see voko::ChordTracker::chordName
+    std::atomic<float> limiterReduction { 0.0f }; // dB, for the UI
 
 private:
     static juce::AudioProcessorValueTreeState::ParameterLayout createLayout();
     void updateDrone (int key);
+    void setChordNotes (int chordId);
+    void handleAsyncUpdate() override;
+    int latencyFor (int mode) const noexcept { return mode == AutoChords ? lookahead : 0; }
 
     voko::VocoderEngine engine;
     voko::CarrierSynth synth;
+    voko::ChordTracker chordTracker;
+    std::array<int, 4> heldNotes { -1, -1, -1, -1 };
+    int lastAutoChord = -1;
+    float limGain = 1.0f, limRelease = 0.999f;
+    juce::AudioBuffer<float> delayBuf;      // 0 = modulator, 1-2 = dry L/R
+    int delayWrite = 0, lookahead = 0;
+    std::atomic<int> pendingLatency { 0 };
 
     juce::AudioBuffer<float> modBuf, carBuf, wetBuf, dryBuf;
     juce::SmoothedValue<float> mixSmooth, gainSmooth;

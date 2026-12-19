@@ -51,3 +51,5 @@ jobs:
             build/Voko_artefacts/Release/VST3/VOKO.vst3
             build/Voko_artefacts/Release/AU/VOKO.component
             build/Voko_artefacts/Release/Standalone
+            build/VokoRender_artefacts/Release/voko-render*
+            build/VokoRender_artefacts/voko-render*

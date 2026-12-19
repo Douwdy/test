@@ -5,6 +5,7 @@
 #include <juce_dsp/juce_dsp.h>
 #include "../Source/PluginProcessor.h"
 #include "../Source/PluginEditor.h"
+#include "SyntheticProd.h"
 #include <chrono>
 #include <cstdio>
 
@@ -136,6 +137,22 @@ int main (int argc, char** argv)
         if (juce::String (argv[i]) == "--wav")      wavDir = argv[i + 1];
     }
 
+    // Utility: write a synthetic instrumental prod as a 16-bit WAV, like a DAW export.
+    //   VokoTests --make-prod out.wav <seconds> <rate>
+    if (argc >= 5 && juce::String (argv[1]) == "--make-prod")
+    {
+        const double rate = juce::String (argv[4]).getDoubleValue();
+        if (argc >= 6) prod::progressionIndex = juce::String (argv[5]).getIntValue();
+        auto mix = prod::make (rate, juce::String (argv[3]).getDoubleValue());
+        juce::File f = juce::File::getCurrentWorkingDirectory().getChildFile (argv[2]);
+        f.deleteFile();
+        juce::WavAudioFormat fmt;
+        if (auto* os = f.createOutputStream().release())
+            if (auto w = std::unique_ptr<juce::AudioFormatWriter> (fmt.createWriterFor (os, rate, 2, 16, {}, 0)))
+                w->writeFromAudioSampleBuffer (mix, 0, mix.getNumSamples());
+        return 0;
+    }
+
     auto voice = makeVoice (sr, 3.0);
 
     // 1. MIDI synth carrier
@@ -175,12 +192,12 @@ int main (int argc, char** argv)
 
     // 2. Every preset / band count stays stable
     {
-        for (int prog = 0; prog < 7; ++prog)
+        for (int prog = 0; prog < 8; ++prog)
         {
             VokoProcessor p;
             p.prepareToPlay (sr, 480);
             p.setCurrentProgram (prog);
-            setParam (p, ParamIDs::carrier, 1.0f); // drone
+            setParam (p, ParamIDs::carrier, 2.0f); // drone
             auto r = run (p, voice, nullptr, false, 333);
             check (r.finite && r.peak <= 1.0f && db (r.rms) > -45.0f,
                    "Preset " + p.getProgramName (prog) + " (drone): ok, " + juce::String (db (r.rms), 1) + " dBFS");
@@ -193,7 +210,7 @@ int main (int argc, char** argv)
     {
         VokoProcessor p;
         p.prepareToPlay (sr, 480);
-        setParam (p, ParamIDs::carrier, 1.0f);
+        setParam (p, ParamIDs::carrier, 2.0f);
         juce::AudioBuffer<float> silence (1, (int) sr);
         silence.clear();
         auto r = run (p, silence, nullptr, false);
@@ -204,7 +221,7 @@ int main (int argc, char** argv)
     {
         VokoProcessor p;
         p.prepareToPlay (sr, 480);
-        setParam (p, ParamIDs::carrier, 1.0f);
+        setParam (p, ParamIDs::carrier, 2.0f);
         setParam (p, ParamIDs::sibilance, 0.0f);
         setParam (p, ParamIDs::width, 0.0f);
         setParam (p, ParamIDs::bands, 5.0f); // 32
@@ -225,7 +242,7 @@ int main (int argc, char** argv)
     {
         VokoProcessor p;
         p.prepareToPlay (sr, 480);
-        setParam (p, ParamIDs::carrier, 2.0f);
+        setParam (p, ParamIDs::carrier, 3.0f);
         juce::AudioBuffer<float> noise (1, voice.getNumSamples());
         juce::Random rng (7);
         for (int i = 0; i < noise.getNumSamples(); ++i) noise.setSample (0, i, 0.2f * (rng.nextFloat() * 2 - 1));
@@ -263,7 +280,7 @@ int main (int argc, char** argv)
         VokoProcessor p;
         p.prepareToPlay (sr, 512);
         p.setCurrentProgram (2); // CHOIR = 32 bands, super
-        setParam (p, ParamIDs::carrier, 1.0f);
+        setParam (p, ParamIDs::carrier, 2.0f);
         auto longVoice = makeVoice (sr, 10.0);
         const auto t0 = std::chrono::steady_clock::now();
         run (p, longVoice, nullptr, false, 512);
@@ -273,12 +290,87 @@ int main (int argc, char** argv)
         check (load < 10.0, "CPU load under 10% of a core");
     }
 
+    // 9. Full production (whole mastered mix on the input, AUTO chords), at 44.1 / 96 / 192 kHz
+    struct Case { double rate; int prog; };
+    for (auto cs : { Case { 44100.0, 0 }, Case { 96000.0, 0 }, Case { 192000.0, 0 }, Case { 44100.0, 1 }, Case { 48000.0, 2 } })
+    {
+        const double rate = cs.rate;
+        prod::progressionIndex = cs.prog;
+        const double seconds = rate > 100000.0 ? 16.0 : 32.0;
+        auto mix = prod::make (rate, seconds);
+        VokoProcessor p;
+        p.setNonRealtime (true);
+        setParam (p, ParamIDs::carrier, 1.0f);   // AUTO
+        setParam (p, ParamIDs::mix, 1.0f);       // wet only: hardest case
+        p.prepareToPlay (rate, 512);
+        const double latency = p.getLatencySamples() / rate;
+        if (rate == 44100.0 && cs.prog == 0)
+            check (std::abs (latency - VokoProcessor::autoLookaheadSeconds) < 0.001,
+                   "AUTO mode reports its look-ahead as latency (" + juce::String (latency * 1000.0, 0) + " ms)");
+
+        const int n = mix.getNumSamples(), block = 512;
+        juce::AudioBuffer<float> io (4, block), out (2, n);
+        int good = 0, counted = 0, limitedBlocks = 0;
+        float worstLimit = 0.0f;
+        bool finite = true;
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int pos = 0; pos < n; pos += block)
+        {
+            const int len = std::min (block, n - pos);
+            io.setSize (4, len, false, false, true);
+            io.clear();
+            io.copyFrom (0, 0, mix, 0, pos, len);
+            io.copyFrom (1, 0, mix, 1, pos, len);
+            juce::MidiBuffer midi;
+            p.processBlock (io, midi);
+            out.copyFrom (0, pos, io, 0, 0, len);
+            out.copyFrom (1, pos, io, 1, 0, len);
+            worstLimit = std::min (worstLimit, p.limiterReduction.load());
+            limitedBlocks += p.limiterReduction.load() < -0.1f ? 1 : 0;
+
+            // chord accuracy on the OUTPUT timeline (latency removed, as the DAW does),
+            // ignoring 0.15 s around each bar line
+            const double t = (pos + len) / rate - latency;
+            const double inBar = std::fmod (t, prod::barSeconds);
+            if (inBar > 0.15 && inBar < prod::barSeconds - 0.15 && t > 1.0)
+            {
+                ++counted;
+                if (p.detectedChord.load() == prod::chordAt (t)) ++good;
+            }
+        }
+        const double secs = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < n; ++i)
+                if (! std::isfinite (out.getSample (c, i))) finite = false;
+
+        const float peak = out.getMagnitude (0, n);
+        const float rmsL = out.getRMSLevel (0, 0, n), inRms = mix.getRMSLevel (0, 0, n);
+        const float acc = 100.0f * good / std::max (1, counted);
+        const juce::String tag = "Full prod @ " + juce::String (rate / 1000.0, 1) + " kHz: ";
+        check (finite, tag + "output finite");
+        check (peak <= 0.967f, tag + "peak " + juce::String (db (peak), 2) + " dBFS (ceiling -0.3)");
+        check (std::abs (db (rmsL) - db (inRms)) < 12.0f, tag + "level in " + juce::String (db (inRms), 1)
+               + " dB RMS -> out " + juce::String (db (rmsL), 1) + " dB RMS");
+        check (acc >= 95.0f, tag + "chords on time " + juce::String (acc, 1) + "% correct (" + prod::progressionNames[cs.prog] + ")");
+        const float limitedPct = 100.0f * limitedBlocks * block / (float) n;
+        check (worstLimit > -6.0f && limitedPct < 10.0f, tag + "safety limiter: max " + juce::String (worstLimit, 1)
+               + " dB, active " + juce::String (limitedPct, 1) + "% of the time");
+        std::printf ("       %.1f s of audio rendered in %.2f s (%.1fx real time)\n", seconds, secs, seconds / secs);
+
+        if (wavDir.isNotEmpty() && rate == 44100.0 && cs.prog == 0)
+        {
+            writeWav (mix, rate, juce::File (wavDir).getChildFile ("prod_in.wav"));
+            writeWav (out, rate, juce::File (wavDir).getChildFile ("prod_voko_auto.wav"));
+        }
+    }
+
     if (snapshotPath.isNotEmpty())
     {
         VokoProcessor p;
         p.prepareToPlay (sr, 480);
         setParam (p, ParamIDs::carrier, 1.0f);
-        run (p, makeVoice (sr, 0.6), nullptr, false);
+        auto snapMix = prod::make (sr, 1.5);
+        run (p, snapMix, nullptr, false);
         std::unique_ptr<juce::AudioProcessorEditor> ed (p.createEditor());
         ed->setSize (VokoEditor::W, VokoEditor::H);
         auto img = ed->createComponentSnapshot (ed->getLocalBounds(), true, 2.0f);

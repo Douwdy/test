@@ -22,6 +22,7 @@ endif()
 
 juce_add_plugin(Voko
     COMPANY_NAME "Voko Audio"
+    BUNDLE_ID com.vokoaudio.voko
     PRODUCT_NAME "VOKO"
     PLUGIN_MANUFACTURER_CODE Vkoa
     PLUGIN_CODE Vko1
@@ -53,6 +54,15 @@ target_link_libraries(Voko
         juce::juce_recommended_config_flags
         juce::juce_recommended_lto_flags
         juce::juce_recommended_warning_flags)
+
+option(VOKO_BUILD_RENDER "Build the voko-render command-line tool" ON)
+if(VOKO_BUILD_RENDER)
+    juce_add_console_app(VokoRender PRODUCT_NAME "voko-render")
+    target_sources(VokoRender PRIVATE tools/VokoRender.cpp)
+    set_target_properties(VokoRender PROPERTIES OUTPUT_NAME "voko-render")
+    target_compile_definitions(VokoRender PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_link_libraries(VokoRender PRIVATE Voko juce::juce_audio_utils juce::juce_dsp juce::juce_recommended_config_flags)
+endif()
 
 if(VOKO_BUILD_TESTS)
     juce_add_console_app(VokoTests PRODUCT_NAME "VokoTests")

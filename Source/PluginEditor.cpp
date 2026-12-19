@@ -142,6 +142,32 @@ void BandDisplay::paint (juce::Graphics& g)
         g.drawText (ms[i].name, lab.translated (0, 2), juce::Justification::centred, false);
     }
 
+    // detected chord badge (AUTO mode) — read straight from the processor
+    const int mode = (int) proc.apvts.getRawParameterValue (ParamIDs::carrier)->load();
+    const int chord = mode == VokoProcessor::AutoChords ? proc.detectedChord.load() : -2;
+    if (chord > -2)
+    {
+        auto badge = juce::Rectangle<float> (bars.getX(), bars.getY(), 150.0f, 34.0f);
+        box (g, badge, col::pink, false, 4.0f);
+        g.setColour (col::ink);
+        g.setFont (mono (16.0f));
+        g.drawText ("CHORD " + voko::ChordTracker::chordName (chord),
+                    badge.withTrimmedRight (4).withTrimmedBottom (4), juce::Justification::centred, false);
+        g.setColour (col::muted);
+        g.setFont (mono (11.0f));
+        g.drawText ("LOOK-AHEAD " + juce::String (juce::roundToInt (VokoProcessor::autoLookaheadSeconds * 1000.0))
+                        + " MS - COMPENSATED BY THE DAW",
+                    badge.translated (162.0f, 0.0f).withWidth (360.0f), juce::Justification::centredLeft, false);
+    }
+
+    // limiter working
+    if (proc.limiterReduction.load() < -0.5f)
+    {
+        g.setColour (col::orange);
+        g.setFont (mono (11.0f));
+        g.drawText ("LIMIT", meters.withHeight (14.0f).translated (0, -2), juce::Justification::centredRight, false);
+    }
+
     // hint sticker
     if (hint.isNotEmpty())
     {
@@ -164,7 +190,7 @@ VokoEditor::VokoEditor (VokoProcessor& p) : AudioProcessorEditor (p), proc (p)
     auto& s = proc.apvts;
 
     carrierSel = std::make_unique<Segmented> (*s.getParameter (ParamIDs::carrier),
-                                              juce::StringArray { "MIDI", "Drone", "Sidechain" }, col::pink);
+                                              juce::StringArray { "MIDI", "Auto", "Drone", "Sidechain" }, col::pink);
     waveSel = std::make_unique<Segmented> (*s.getParameter (ParamIDs::wave),
                                            juce::StringArray { "Saw", "Square", "Super" }, col::blue);
     content.addAndMakeVisible (*carrierSel);
@@ -219,6 +245,8 @@ VokoEditor::VokoEditor (VokoProcessor& p) : AudioProcessorEditor (p), proc (p)
     for (auto& k : ks)
         content.addAndMakeVisible (knobs.add (new KnobCard (s, k.id, k.name, k.c, k.tip)));
 
+    content.sendLookAndFeelChange();   // children were built before joining the styled tree
+
     setResizable (true, true);
     setResizeLimits (W * 6 / 10, H * 6 / 10, W * 2, H * 2);
     if (auto* c = getConstrainer())
@@ -257,9 +285,9 @@ void VokoEditor::layoutContent()
     }
 
     const int rowY = 126, rowH = 108;
-    carrierCard = { m, rowY, 430, rowH };
-    waveCard    = { m + 446, rowY, 330, rowH };
-    keyCard     = { m + 792, rowY, W - 2 * m - 792, rowH };
+    carrierCard = { m, rowY, 520, rowH };
+    waveCard    = { m + 536, rowY, 280, rowH };
+    keyCard     = { m + 832, rowY, W - 2 * m - 832, rowH };
     auto inner = [] (juce::Rectangle<int> card)
     {
         return card.withTrimmedRight ((int) shadow).withTrimmedBottom ((int) shadow)
@@ -321,7 +349,7 @@ void VokoEditor::paintContent (juce::Graphics& g)
         g.drawText (sub, head, juce::Justification::centredRight, false);
     };
     card (carrierCard, "1. CARRIER", "what plays the notes");
-    card (waveCard, "2. SYNTH WAVE", "midi / drone only");
+    card (waveCard, "2. SYNTH WAVE", "synth modes");
     card (keyCard, "KEY", "drone");
 
     // group tags
@@ -340,7 +368,7 @@ void VokoEditor::paintContent (juce::Graphics& g)
 
     g.setColour (col::ink.withAlpha (0.6f));
     g.setFont (mono (12.0f));
-    g.drawText ("VOICE -> MAIN INPUT   |   CARRIER -> MIDI NOTES, DRONE OR SIDECHAIN   |   DOUBLE-CLICK = RESET",
+    g.drawText ("MAIN INPUT = VOICE OR WHOLE PROD   |   AUTO = SYNTH FOLLOWS THE CHORDS   |   DOUBLE-CLICK = RESET",
                 footer, juce::Justification::centred, false);
 }
 
@@ -361,7 +389,9 @@ void VokoEditor::timerCallback()
 
     juce::String hint;
     if (mode == VokoProcessor::MidiSynth && ! proc.synthPlaying.load())
-        hint = "PLAY MIDI NOTES  -  OR PICK DRONE";
+        hint = "PLAY MIDI NOTES  -  OR PICK AUTO / DRONE";
+    else if (mode == VokoProcessor::AutoChords && proc.detectedChord.load() < 0)
+        hint = "LISTENING FOR CHORDS...";
     else if (mode == VokoProcessor::Sidechain && proc.carrierLevel.load() < 1.0e-4f)
         hint = "NO SIDECHAIN SIGNAL  -  ROUTE A SYNTH TO 'CARRIER'";
     else if (proc.inputLevel.load() < 1.0e-4f)

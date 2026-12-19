@@ -144,7 +144,12 @@ namespace brutal
             auto r = b.getLocalBounds().toFloat().withTrimmedRight (4.0f).withTrimmedBottom (4.0f);
             if (pressed) r = r.translated (4.0f, 4.0f);
             g.setColour (b.isEnabled() ? col::ink : col::ink.withAlpha (0.4f));
-            g.setFont (font (juce::jmin (18.0f, r.getHeight() * 0.45f)));
+            auto f = font (juce::jmin (18.0f, r.getHeight() * 0.45f));
+            const auto text = b.getButtonText().toUpperCase();
+            const float tw = juce::GlyphArrangement::getStringWidth (f, text);
+            if (tw > r.getWidth() - 12.0f)   // shrink to fit, never truncate
+                f = f.withHeight (f.getHeight() * (r.getWidth() - 12.0f) / tw);
+            g.setFont (f);
             g.drawText (b.getButtonText().toUpperCase(), r, juce::Justification::centred, false);
         }
 

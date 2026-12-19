@@ -27,16 +27,17 @@ Littérature : modèle du *channel vocoder* de Dudley (CCRMA / J.O. Smith), note
 | 7 | **Gate / bruit de fond** | Le souffle de la pièce ou du micro « joue » le synthé entre les mots | Expandeur doux par bande (`env × e/(e+thr²)`), pas de clic |
 | 8 | **Formant shift** | Effet « grosse voix » ou « petite voix » sans changer la hauteur | Décalage du banc de synthèse par rapport au banc d'analyse (±12 demi‑tons) |
 | 9 | **Stéréo** | Un vocodeur mono sonne petit | Bandes paires et impaires panoramiquées de part et d'autre (WIDTH) + mode SUPER du synthé (3 dents de scie désaccordées, gauche ≠ droite) |
-| 10 | **Zéro latence** | Pour chanter en direct dans le DAW | Filtres IIR uniquement, pas de FFT ; latence de 0 échantillon |
+| 10 | **Zéro latence** (hors AUTO) | Pour chanter ou jouer en direct dans le DAW | Filtres IIR uniquement ; 0 échantillon en MIDI / DRONE / SIDECHAIN. AUTO : 350 ms d'anticipation, compensés par le DAW |
 | 11 | **Faible CPU** | On empile souvent plusieurs instances | Pas d'allocation dans le thread audio, `ScopedNoDenormals` ; mesuré : **≈2–2,5 % d'un cœur** pour 32 bandes avec le synthé SUPER |
-| 12 | **Niveau de sortie stable** | Changer de porteur ou de nombre de bandes ne doit pas faire sauter le niveau | Grâce au blanchiment, le niveau de sortie suit celui de la voix ; plafond doux au‑dessus de −0,9 dBFS par sécurité |
+| 12 | **Niveau de sortie stable** | Changer de porteur ou de nombre de bandes ne doit pas faire sauter le niveau | Grâce au blanchiment, le niveau de sortie suit celui de l'entrée ; limiteur de sécurité à −0,3 dBFS |
 
 ## 3. Simplicité d'utilisation (le vrai problème des vocodeurs)
 
 La difficulté n° 1 des vocodeurs en plugin, c'est le **routage**. VOKO la contourne :
 
-1. **La voix arrive sur l'entrée principale** : on insère simplement VOKO sur la piste voix.
-2. **Le porteur a trois sources**, choisies en un clic :
+1. **Le signal à traiter arrive sur l’entrée principale** (une voix ou une prod complète) : on insère simplement VOKO sur la piste.
+2. **Le porteur a quatre sources**, choisies en un clic :
+   - **AUTO** : le synthé intégré suit les accords détectés dans le morceau. Sur une prod, rien à router ni à écrire.
    - **MIDI** : synthé polyphonique intégré (8 voix), on joue les notes sur la piste.
    - **DRONE** : accord fixe (fondamentale + octave basse + quinte) dans la tonalité choisie. **Aucun routage nécessaire**, ça marche aussi dans les DAW qui n'envoient pas de MIDI aux effets (ex. Ableton Live).
    - **SIDECHAIN** : n'importe quel synthé du projet, envoyé sur l'entrée « Carrier ».
@@ -53,8 +54,24 @@ La difficulté n° 1 des vocodeurs en plugin, c'est le **routage**. VOKO la cont
 - Écran noir central avec barres jaunes = ce que le vocodeur « entend », bande par bande.
 - Interface redimensionnable (60 % → 200 %) en gardant les proportions.
 
-## 5. Validation
+## 5. Faire marcher VOKO sur une prod complète (instru en WAV)
 
-- `VokoTests` : 18 tests automatiques — stabilité de tous les presets, silence en entrée = silence en sortie, suivi spectral (une sinus à 1 kHz ressort à +28 dB par rapport à 250 Hz et +40 dB par rapport à 4 kHz), extinction après le relâchement de la note (−61 dB mesurés), arrêt du sidechain, blocs de 1 à 4096 échantillons, sauvegarde/restauration d'état, CPU.
+Sur une prod instrumentale complète, il n'y a pas de voix : c'est **la prod elle‑même** (batterie, basse, accords) qui pilote le vocodeur. Quatre problèmes spécifiques sont apparus, chacun mesuré puis corrigé :
+
+| Problème | Mesure avant | Solution | Après |
+|---|---|---|---|
+| Un porteur à accord fixe (DRONE) sonne faux dès que les accords du morceau changent | — | Mode **AUTO** : détection d'accords en temps réel (profil de classes de hauteur, Fujishima 1999), comparaison aux 24 accords majeurs et mineurs, la note de basse aidant à trouver la fondamentale, et une hystérésis pour éviter que l'accord détecté clignote | voir lignes suivantes |
+| Les accords mineurs sont pris pour des majeurs (Em → E) : la basse est bien plus forte que le pad, et ses harmoniques (5ᵉ harmonique = tierce majeure) noient la vraie tierce | 86–88 % d'accords justes sur des grilles jamais vues | (1) on ne garde que les **pics tonals**, ce qui écarte la batterie et le bruit ; (2) on **atténue les harmoniques** (un pic avec un pic plus fort à 1/5 ou 1/7 de sa fréquence) ; (3) on sépare le registre grave (pour la fondamentale) du registre des accords (pour le majeur/mineur) ; (4) on compresse les niveaux en **log** (chroma CLP, Müller) pour que la tierce discrète d'un pad compte face à une basse forte | **95–100 %** sur 3 grilles, de 44,1 à 192 kHz |
+| La détection prend ~0,35 s pour reconnaître un nouvel accord, donc une fausse note au début de chaque mesure | retard mesuré de 0,29 à 0,42 s | **Anticipation (look‑ahead)** : l'audio est retardé de 350 ms et la latence est signalée au DAW (compensation automatique, PDC) ; `voko-render` retire ce décalage du fichier rendu | changements d'accords à ±70 ms de la mesure, fichier calé à l'échantillon près |
+| Le blanchiment du porteur fait des pics quand une note démarre (la bande monte plus vite que son suiveur d'enveloppe), d'où une saturation sur une prod forte | limiteur jusqu'à −12 dB, sur 2 % du temps | Chaque bande est plafonnée à 2× son amplitude attendue ; le `tanh` qui saturait est remplacé par un limiteur instantané (plafond −0,3 dBFS, relâche 150 ms) | limiteur **jamais déclenché** sur 3 min de prod masterisée à −0,3 dBFS |
+
+Leçon de méthode : le premier réglage du détecteur obtenait 97,5 % sur la grille qui avait servi à le régler, mais seulement 88 % sur deux autres grilles. Les tests tournent donc sur trois grilles (Am‑F‑C‑G, Em‑C‑G‑D, Dm‑A#‑F‑C), à plusieurs fréquences d'échantillonnage.
+
+Limites connues : le mode AUTO ne connaît que les triades majeures et mineures (une 7ᵉ ou un accord sus4 sont ramenés à la triade la plus proche). Les 350 ms de latence sont compensés par le DAW à la lecture et à l'export, mais se sentent si on joue en direct à travers le plugin (dans ce cas, utiliser MIDI ou DRONE, sans latence). Tout a été testé sur des prods de synthèse : l'essai sur de vrais morceaux reste à faire.
+
+## 6. Validation
+
+- `VokoTests` : 45 vérifications automatiques. Elles couvrent la stabilité de tous les presets, le silence en entrée (silence en sortie), le suivi spectral (une sinus à 1 kHz ressort à +28 dB par rapport à 250 Hz et +40 dB par rapport à 4 kHz), l'extinction après le relâchement d'une note (−61 dB), l'arrêt du sidechain, des blocs de 1 à 4096 échantillons, la sauvegarde/restauration d'état et le CPU. Elles couvrent surtout des **prods instrumentales complètes** à 44,1 / 48 / 96 / 192 kHz : accords justes et à temps, niveau, absence de clip et de limitation, latence annoncée.
 - **pluginval niveau de rigueur 10** (le maximum, tests d'interface compris) : réussi.
-- Spectrogramme : `docs/spectrogram.png` (voix synthétique → CLASSIC → CHOIR).
+- Spectrogramme : `docs/spectrogram_prod.png` (prod d'origine puis VOKO en AUTO : les changements d'accords tombent sur les barres de mesure).
+- `voko-render` sur un WAV de 3 min en 16 bits / 44,1 kHz : ~3,5 s de calcul, fichier de sortie aligné sur l'entrée.
